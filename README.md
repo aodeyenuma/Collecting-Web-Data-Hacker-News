@@ -16,10 +16,18 @@ python -m pip install -r requirements.txt
 python collect_hn.py --output hn_stories.json
 ```
 
-The collector requests up to 500 IDs from the API and fetches each item's
-details sequentially. The JSON file contains the returned story records,
-unavailable item IDs, and a comparison of the first 30 API IDs with story IDs
-parsed from the live front page. The output path defaults to `hn_stories.json`.
+The collector requests the first 300 top-story IDs and fetches their item
+records with a maximum of four concurrent requests. Each API request has a
+15-second timeout, retries transient/network failures up to four attempts with
+exponential backoff, and pauses briefly between attempts/requests. Story rows
+are prepared with pandas and include `Rank` (1-based API-list position),
+`Title`, `URL`, and `Points` (the API `score`). Stories without a URL use JSON
+`null`; missing/deleted items and IDs that still fail after retries are listed
+separately.
+
+The JSON file also includes a comparison of the first 30 API IDs with story
+IDs parsed from the live front page. The output path defaults to
+`hn_stories.json`.
 
 Before requesting the HTML page, the collector fetches and checks
 `robots.txt`. It stops with an error if that file cannot be retrieved or the
