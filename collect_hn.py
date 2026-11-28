@@ -70,6 +70,57 @@ def fetch_story(session, rank, story_id, sleeper):
         return rank, story_id, None, str(exc)
 
 
+def fetch_top_story_records(session, sleeper=time.sleep):
+    story_ids = fetch_json_with_retry(
+        session,
+        f"{API_ROOT}/topstories.json",
+        sleeper=sleeper,
+    )
+    if not isinstance(story_ids, list) or any(type(story_id) is not int for story_id in story_ids):
+        raise ValueError("The topstories API response was not a list of integer IDs")
+    story_ids = story_ids[:TOP_STORY_COUNT]
+
+    stories = []
+    csv_rows = []
+    unavailable_story_ids = []
+    failed_story_ids = []
+    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_REQUESTS) as executor:
+        results = executor.map(
+            lambda item: fetch_story(session, item[0], item[1], sleeper),
+            enumerate(story_ids, start=1),
+        )
+        for rank, story_id, story, error in results:
+            if error is not None:
+                failed_story_ids.append({"rank": rank, "id": story_id, "error": error})
+                csv_rows.append({"Rank": rank, "Title": None, "URL": None, "Points": None})
+            elif story is None:
+                unavailable_story_ids.append(story_id)
+                csv_rows.append({"Rank": rank, "Title": None, "URL": None, "Points": None})
+            else:
+                stories.append(story)
+                csv_rows.append(story)
+
+    story_table = pd.DataFrame(stories, columns=STORY_COLUMNS, dtype=object)
+    stories = story_table.where(pd.notna(story_table), None).to_dict(orient="records")
+    return story_ids, stories, csv_rows, unavailable_story_ids, failed_story_ids
+
+
+def collect_csv(session, output_path, sleeper=time.sleep):
+    _, _, csv_rows, unavailable_story_ids, failed_story_ids = fetch_top_story_records(
+        session,
+        sleeper=sleeper,
+    )
+    table = pd.DataFrame(csv_rows, columns=STORY_COLUMNS)
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(output_path, index=False, na_rep="")
+    return {
+        "record_count": len(csv_rows),
+        "unavailable_story_ids": unavailable_story_ids,
+        "failed_story_ids": failed_story_ids,
+    }
+
+
 def get_robots_policy(session):
     response = session.get(ROBOTS_URL, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
@@ -108,29 +159,10 @@ def collect(
     crawl_delay = get_robots_policy(session)
     robots_checked_at = clock()
 
-    story_ids = fetch_json_with_retry(session, f"{API_ROOT}/topstories.json", sleeper=sleeper)
-    if not isinstance(story_ids, list) or any(type(story_id) is not int for story_id in story_ids):
-        raise ValueError("The topstories API response was not a list of integer IDs")
-    story_ids = story_ids[:TOP_STORY_COUNT]
-
-    stories = []
-    unavailable_story_ids = []
-    failed_story_ids = []
-    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_REQUESTS) as executor:
-        results = executor.map(
-            lambda item: fetch_story(session, item[0], item[1], sleeper),
-            enumerate(story_ids, start=1),
-        )
-        for rank, story_id, story, error in results:
-            if error is not None:
-                failed_story_ids.append({"rank": rank, "id": story_id, "error": error})
-            elif story is None:
-                unavailable_story_ids.append(story_id)
-            else:
-                stories.append(story)
-
-    story_table = pd.DataFrame(stories, columns=STORY_COLUMNS, dtype=object)
-    stories = story_table.where(pd.notna(story_table), None).to_dict(orient="records")
+    story_ids, stories, _, unavailable_story_ids, failed_story_ids = fetch_top_story_records(
+        session,
+        sleeper=sleeper,
+    )
 
     remaining_delay = crawl_delay - (clock() - robots_checked_at)
     if remaining_delay > 0:
@@ -165,18 +197,35 @@ def collect(
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Collect Hacker News top stories and compare the live front page.")
-    parser.add_argument("--output", default="hn_stories.json", help="JSON output path (default: hn_stories.json)")
+    parser.add_argument(
+        "--format",
+        choices=("json", "csv"),
+        default="json",
+        help="Output format; CSV mode uses the API only and skips the front-page check.",
+    )
+    parser.add_argument("--output", help="Output path (default: hn_stories.json or hn_stories.csv)")
     args = parser.parse_args(argv)
+    output_path = args.output or f"hn_stories.{args.format}"
 
     try:
         with requests.Session() as session:
             session.headers.update({"User-Agent": USER_AGENT})
-            collect(session, args.output)
+            if args.format == "csv":
+                result = collect_csv(session, output_path)
+                if result["unavailable_story_ids"] or result["failed_story_ids"]:
+                    print(
+                        f"CSV has {result['record_count']} rows; "
+                        f"{len(result['unavailable_story_ids'])} unavailable and "
+                        f"{len(result['failed_story_ids'])} failed items are blank.",
+                        file=sys.stderr,
+                    )
+            else:
+                collect(session, output_path)
     except (requests.RequestException, RobotsPolicyError, ValueError, OSError) as exc:
         print(f"Collection failed: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Saved Hacker News stories and front-page comparison to {args.output}")
+    print(f"Saved Hacker News stories to {output_path}")
     return 0
 
 

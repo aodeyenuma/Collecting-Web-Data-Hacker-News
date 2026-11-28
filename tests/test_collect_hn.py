@@ -5,6 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
+import pandas as pd
 import requests
 
 from collect_hn import (
@@ -15,6 +16,7 @@ from collect_hn import (
     ROBOTS_URL,
     RobotsPolicyError,
     collect,
+    collect_csv,
 )
 
 
@@ -164,6 +166,41 @@ class CollectorTests(unittest.TestCase):
             [f"{API_ROOT}/item/42.json"] * 2,
         )
         self.assertEqual(result["stories"][0]["Title"], "Recovered")
+
+    def test_csv_mode_writes_requested_columns_without_html_or_robots(self):
+        session = FakeSession(
+            {
+                f"{API_ROOT}/topstories.json": FakeResponse(data=[101, 202]),
+                f"{API_ROOT}/item/101.json": FakeResponse(
+                    data={"id": 101, "title": "First", "url": "https://example.com", "score": 5}
+                ),
+                f"{API_ROOT}/item/202.json": FakeResponse(data={"id": 202, "title": "Ask HN", "score": 3}),
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "data" / "top_stories.csv"
+            result = collect_csv(session, output_path, sleeper=lambda _: None)
+            table = pd.read_csv(output_path)
+
+        self.assertEqual(list(table.columns), ["Rank", "Title", "URL", "Points"])
+        self.assertEqual(len(table), 2)
+        self.assertEqual(result["record_count"], 2)
+        self.assertEqual(table.loc[0].to_dict(), {
+            "Rank": 1,
+            "Title": "First",
+            "URL": "https://example.com",
+            "Points": 5,
+        })
+        self.assertTrue(pd.isna(table.loc[1, "URL"]))
+        self.assertEqual(
+            session.requested_urls,
+            [
+                f"{API_ROOT}/topstories.json",
+                f"{API_ROOT}/item/101.json",
+                f"{API_ROOT}/item/202.json",
+            ],
+        )
 
     def test_collects_only_first_300_with_four_concurrent_requests(self):
         active = 0

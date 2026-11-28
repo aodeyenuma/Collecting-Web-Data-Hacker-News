@@ -29,6 +29,17 @@ The JSON file also includes a comparison of the first 30 API IDs with story
 IDs parsed from the live front page. The output path defaults to
 `hn_stories.json`.
 
+To write the same top-300 API data as CSV without requesting the HTML front
+page, run:
+
+```powershell
+python collect_hn.py --format csv --output data\hn_top_300.csv
+```
+
+The CSV columns are `Rank`, `Title`, `URL`, and `Points`. Missing URLs are
+empty. Null/deleted or persistently failed item records keep their rank and
+produce a row with blank story fields; the CLI reports their counts.
+
 Before requesting the HTML page, the collector fetches and checks
 `robots.txt`. It stops with an error if that file cannot be retrieved or the
 front page is disallowed, and honors its crawl delay (currently 30 seconds).
